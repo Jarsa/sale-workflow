@@ -217,6 +217,45 @@ class TestSaleException(TransactionCase):
         self.assertTrue(so1.ignore_exception)
         self.assertEqual(so1.state, "sale")
 
+    @patch_base_exception_method_env
+    @patch_detect_exception_method_env
+    def test_exception_flow_without_rollback(self):
+        """The tests above stop at the first BaseExceptionError. Run the
+        detection in the current transaction to check the whole flow: order
+        and line exceptions, popup, ignore through the wizard and reset to
+        draft."""
+        self.excep_no_zip.active = True
+        self.exception_product_sale_warning.active = True
+        self.product_6.sale_line_warn_msg = "warning"
+        so = self._create_sale_order(partner=self.partner, product=self.product_6)
+        drafts = self.env["sale.order"].search([("state", "=", "draft")])
+        self.env["sale.order"].with_context(
+            base_exception_no_rollback={drafts._name: drafts.ids}
+        ).test_all_draft_orders()
+        self.assertIn(self.excep_no_zip, so.exception_ids)
+        self.assertEqual(
+            so.order_line.exception_ids, self.exception_product_sale_warning
+        )
+        self.assertTrue(so.order_line.is_exception_danger)
+        self.assertIn("Product warning", so.order_line.exceptions_summary)
+        self.assertEqual(so._sale_get_lines(), so.order_line)
+        self.env.company.sale_exception_show_popup = True
+        self.assertEqual(
+            so.action_popup_exceptions()["res_model"], "sale.exception.confirm"
+        )
+        wizard = (
+            self.env["sale.exception.confirm"]
+            .with_context(active_id=so.id, active_ids=so.ids, active_model=so._name)
+            .create({"ignore": True})
+        )
+        wizard.action_confirm()
+        self.assertTrue(so.ignore_exception)
+        self.assertFalse(so.order_line.exceptions_summary)
+        self.assertEqual(so.state, "sale")
+        so.with_context(disable_cancel_warning=True).action_cancel()
+        so.action_draft()
+        self.assertFalse(so.ignore_exception)
+
     def _create_sale_order(self, partner, product):
         order_form = Form(self.env["sale.order"])
         order_form.partner_id = partner
